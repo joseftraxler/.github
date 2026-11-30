@@ -17,6 +17,9 @@ jobs:
         steps:
             -   name: Checkout repository
                 uses: actions/checkout@v6
+                with:
+                    # the tested code does not need the token, so it is not left in the repository
+                    persist-credentials: false
 
             -   name: Setup PHP
                 uses: shivammathur/setup-php@v2
