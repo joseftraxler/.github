@@ -10,6 +10,10 @@ on:
                 description: 'Minimal line coverage in percent, the job fails below it (0 = coverage is not measured)'
                 default: 0
                 type: number
+            dependencies:
+                description: 'Versions of the dependencies to test with: highest (composer install) or lowest (composer update --prefer-lowest --prefer-stable)'
+                default: 'highest'
+                type: string
 
 jobs:
     tests:
@@ -31,11 +35,22 @@ jobs:
                 uses: actions/cache@v5
                 with:
                     path: vendor
-                    key: vendor-php${{ inputs.php }}-${{ hashFiles('composer.json', 'composer.lock') }}
+                    # the highest and the lowest versions of the dependencies do not share the cache
+                    key: vendor-php${{ inputs.php }}-${{ inputs.dependencies }}-${{ hashFiles('composer.json', 'composer.lock') }}
 
             -   name: Install composer
+                env:
+                    DEPENDENCIES: ${{ inputs.dependencies }}
                 run: |
-                    composer install \
+                    case "$DEPENDENCIES" in
+                        highest) command=(install) ;;
+                        lowest) command=(update --prefer-lowest --prefer-stable) ;;
+                        *)
+                            echo "::error::Unknown dependencies '$DEPENDENCIES', expected highest or lowest."
+                            exit 1
+                            ;;
+                    esac
+                    composer "${command[@]}" \
                       --prefer-dist \
                       --no-interaction \
                       --no-progress \
