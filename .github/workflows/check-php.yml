@@ -6,6 +6,10 @@ on:
             php:
                 default: '8.5'
                 type: string
+            fail-on-audit:
+                description: 'Whether a security advisory of the dependencies fails the check (false = the advisories are only reported)'
+                default: true
+                type: boolean
 
 jobs:
     check-code:
@@ -23,6 +27,10 @@ jobs:
                     php-version: ${{ inputs.php }}
                     coverage: none
 
+            # validated before the installation, which changes composer.json by the configuration of the plugins
+            -   name: Validate composer.json
+                run: composer validate --strict
+
             -   name: Cache vendor
                 uses: actions/cache@v5
                 with:
@@ -39,6 +47,11 @@ jobs:
                       --no-scripts \
                       --optimize-autoloader \
                       --classmap-authoritative
+
+            # abandoned packages are only listed, the check fails just for a security advisory
+            -   name: Audit dependencies
+                continue-on-error: ${{ !inputs.fail-on-audit }}
+                run: composer audit --abandoned=report
 
             -   name: Check PHP Code style
                 run: vendor/bin/php-cs-fixer check
