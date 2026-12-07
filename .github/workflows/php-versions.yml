@@ -1,0 +1,179 @@
+name: PHP versions
+
+on:
+    workflow_call:
+        inputs:
+            workflow:
+                description: 'Workflow file whose matrices (matrix.php and matrix.include[].php of all jobs) list the tested PHP versions'
+                default: '.github/workflows/CI.yml'
+                type: string
+
+jobs:
+    check:
+        runs-on: ubuntu-latest
+        # the job installs packages, so it gets no write permission, the issues are opened by the next job
+        permissions:
+            contents: read
+        outputs:
+            issues: ${{ steps.compare.outputs.issues }}
+        steps:
+            -   name: Checkout repository
+                uses: actions/checkout@v6
+                with:
+                    # only composer.json and the workflow are read, so the token is not left in the repository
+                    persist-credentials: false
+
+            -   name: Setup PHP
+                uses: shivammathur/setup-php@v2
+                with:
+                    php-version: '8.5'
+                    coverage: none
+
+            # installed outside the repository, so its dependencies and composer.json are not touched
+            -   name: Install composer/semver and symfony/yaml
+                run: |
+                    mkdir -p "$RUNNER_TEMP/php-versions"
+                    composer require 'composer/semver:^3.4' 'symfony/yaml:^7.3 || ^8.0' \
+                      --working-dir "$RUNNER_TEMP/php-versions" \
+                      --no-interaction \
+                      --no-progress
+
+            # the released versions of the supported branches are compared with the constraint and the matrix,
+            # the versions below the constraint are dropped on purpose, so they are not reported
+            -   name: Compare PHP versions
+                id: compare
+                env:
+                    WORKFLOW: ${{ inputs.workflow }}
+                shell: php {0}
+                run: |
+                    <?php
+
+                    require getenv('RUNNER_TEMP') . '/php-versions/vendor/autoload.php';
+
+                    use Composer\Semver\Comparator;
+                    use Composer\Semver\Semver;
+                    use Composer\Semver\VersionParser;
+                    use Symfony\Component\Yaml\Yaml;
+
+                    function fail(string $message): never
+                    {
+                        echo "::error::{$message}", PHP_EOL;
+                        exit(1);
+                    }
+
+                    $workflow = getenv('WORKFLOW');
+
+                    $composer = json_decode((string) @file_get_contents('composer.json'), true);
+                    $constraint = $composer['require']['php'] ?? null;
+                    if (!is_string($constraint)) {
+                        fail('composer.json has no constraint of php in require.');
+                    }
+
+                    // only the released versions of the supported branches, a version in development is not listed
+                    $releases = json_decode((string) @file_get_contents('https://www.php.net/releases/active.php'), true);
+                    if (!is_array($releases)) {
+                        fail('The supported PHP versions could not be loaded from php.net.');
+                    }
+                    $released = [];
+                    foreach ($releases as $branches) {
+                        foreach ($branches as $branch => $release) {
+                            $released[(string) $branch] = $release['version'];
+                        }
+                    }
+                    if ($released === []) {
+                        fail('php.net returned no supported PHP version.');
+                    }
+
+                    if (!is_file($workflow)) {
+                        fail("The workflow {$workflow} does not exist.");
+                    }
+                    $tested = [];
+                    foreach (Yaml::parseFile($workflow)['jobs'] ?? [] as $job) {
+                        $matrix = $job['strategy']['matrix'] ?? null;
+                        // a matrix built by an expression cannot be read
+                        if (!is_array($matrix)) {
+                            continue;
+                        }
+                        $include = is_array($matrix['include'] ?? null) ? $matrix['include'] : [];
+                        foreach ([...(array) ($matrix['php'] ?? []), ...array_column($include, 'php')] as $php) {
+                            // an unquoted version is a float, 9.0 would be "9" and 8.10 cannot be told from 8.1
+                            if (is_float($php)) {
+                                $formatted = number_format($php, 1, '.', '');
+                                echo "::warning::The unquoted PHP version {$php} in {$workflow} is used as {$formatted}, the versions should be quoted (an unquoted 8.10 is read as 8.1).", PHP_EOL;
+                                $php = $formatted;
+                            }
+                            $tested[] = (string) $php;
+                        }
+                    }
+                    if ($tested === []) {
+                        fail("No PHP version was found in matrix.php of the jobs in {$workflow}.");
+                    }
+
+                    $parser = new VersionParser();
+                    $lowerBound = $parser->parseConstraints($constraint)->getLowerBound();
+                    $runUrl = getenv('GITHUB_SERVER_URL') . '/' . getenv('GITHUB_REPOSITORY') . '/actions/runs/' . getenv('GITHUB_RUN_ID');
+                    $issues = [];
+                    foreach ($released as $branch => $version) {
+                        $normalized = $parser->normalize($version);
+                        if (Comparator::compare($normalized, $lowerBound->isInclusive() ? '<' : '<=', $lowerBound->getVersion())) {
+                            continue;
+                        }
+                        $missing = [];
+                        if (!Semver::satisfies($version, $constraint)) {
+                            $missing[] = "- the constraint `{$constraint}` of `php` in `composer.json` does not allow it";
+                        }
+                        if (!in_array($branch, $tested, true)) {
+                            $missing[] = "- the matrix in `{$workflow}` does not test it";
+                        }
+                        if ($missing === []) {
+                            echo "PHP {$branch} ({$version}) is covered.", PHP_EOL;
+                            continue;
+                        }
+                        echo "PHP {$branch} ({$version}) is not covered.", PHP_EOL;
+                        $issues[] = [
+                            'title' => "Support PHP {$branch}",
+                            'body' => implode("\n", [
+                                "PHP {$branch} is supported (the latest release is {$version}), but:",
+                                '',
+                                ...$missing,
+                                '',
+                                "Reported by the [weekly check of PHP versions]({$runUrl}).",
+                            ]),
+                        ];
+                    }
+
+                    $summary = $issues === []
+                        ? 'All supported PHP versions are covered.'
+                        : 'Not covered: ' . implode(', ', array_column($issues, 'title')) . '.';
+                    file_put_contents(getenv('GITHUB_STEP_SUMMARY'), $summary . PHP_EOL, FILE_APPEND);
+                    file_put_contents(getenv('GITHUB_OUTPUT'), 'issues=' . json_encode($issues, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES) . PHP_EOL, FILE_APPEND);
+
+    report:
+        needs: check
+        if: needs.check.outputs.issues != '[]'
+        # a scheduled and a manual run at the same time would open the same issue twice
+        concurrency:
+            group: php-versions-${{ github.repository }}
+            cancel-in-progress: false
+        runs-on: ubuntu-latest
+        permissions:
+            issues: write
+        steps:
+            -   name: Open issues
+                env:
+                    GH_TOKEN: ${{ github.token }}
+                    GH_REPO: ${{ github.repository }}
+                    ISSUES: ${{ needs.check.outputs.issues }}
+                run: |
+                    # listed without the search, whose index would not yet contain an issue opened by the previous run,
+                    # a failure of gh ends the step instead of opening a duplicate
+                    open=$(gh issue list --state open --limit 1000 --json title --jq '.[].title')
+                    count=$(jq length <<< "$ISSUES")
+                    for ((i = 0; i < count; i++)); do
+                        title=$(jq -r --argjson i "$i" '.[$i].title' <<< "$ISSUES")
+                        if grep -Fxq -- "$title" <<< "$open"; then
+                            echo "The issue '$title' is already open."
+                            continue
+                        fi
+                        gh issue create --title "$title" --body "$(jq -r --argjson i "$i" '.[$i].body' <<< "$ISSUES")"
+                    done

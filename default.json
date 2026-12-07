@@ -1,0 +1,13 @@
+{
+    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+    "description": "Shared Renovate preset of the packages",
+    "packageRules": [
+        {
+            "description": "A new major version of Laravel widens the bounded constraint (^12.0 || ^13.0 || ^14.0) instead of replacing it, the old versions are dropped by hand. The packages are updated together, because they cannot be installed in different major versions.",
+            "matchManagers": ["composer"],
+            "matchPackageNames": ["illuminate/*", "laravel/*"],
+            "rangeStrategy": "widen",
+            "groupName": "Laravel"
+        }
+    ]
+}
