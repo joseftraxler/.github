@@ -52,11 +52,16 @@ const transform = (commit, context) => writer.transform(
 );
 
 export default {
+    // a branch without a pre-release suffix in its name (-rc, -alpha, -beta) is released as a full release
     branches: [
-        'main',
+        {
+            name: 'main',
+            prerelease: false,
+        },
         {
             name: 'v?.x',
             pattern: 'v[0-9]+\\.x',
+            prerelease: false,
         },
         {
             name: 'v?.x-rc',
@@ -104,6 +109,7 @@ export default {
             },
         ],
         '@semantic-release/changelog',
-        '@semantic-release/github',
+        // @semantic-release/github marking only the releases of the default branch as the latest
+        './github-plugin.js',
     ],
 };
